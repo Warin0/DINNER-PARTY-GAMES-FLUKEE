@@ -1,5 +1,5 @@
-import type { DrawPub } from "../lib/protocol";
-import { WORDS, emojiFor, normalizeGuess, parseEntry, shuffle } from "../lib/words";
+import type { DrawPub, PadSecret } from "../lib/protocol";
+import { builtinWords, emojiFor, normalizeGuess, parseEntry, shuffle, type WordSet } from "../lib/words";
 import type { Game, GameCtx, Player } from "./types";
 
 export interface DrawOptions {
@@ -8,6 +8,10 @@ export interface DrawOptions {
   revealMs?: number;
   /** how long the drawer may study the word + picture before the clock starts anyway (0 = start at once) */
   prepMs?: number;
+  /** how long the picked player has to walk to the drawing pad and press "ready" before somebody else is picked */
+  callMs?: number;
+  /** built-in word set: easy (default), hard ("complicated" scenes/actions) or both */
+  wordSet?: WordSet;
   /** host-supplied words ("word" or "word|alt|alt") */
   customWords?: string[];
   /** use only the host's words (needs at least one) */
@@ -31,13 +35,7 @@ export const SPEED_MAX = 400;
 export const DRAWER_PER_SOLVER = 50;
 export const DRAWER_MAX = 400;
 export const DEFAULT_PREP_MS = 20_000;
-
-export interface Stroke {
-  sid: number;
-  c: string;
-  w: number;
-  pts: [number, number][];
-}
+export const DEFAULT_CALL_MS = 60_000;
 
 export interface FeedItem {
   name: string;
@@ -49,12 +47,18 @@ export interface FeedItem {
 export class DrawGame implements Game {
   id = "draw" as const;
   minPubMs = 1000;
-  stage: DrawPub["stage"] = "draw";
+  stage: DrawPub["stage"] = "call";
   round = 0;
   rounds: number;
   seconds: number;
   revealMs: number;
   prepMs: number;
+  callMs: number;
+  /** key of the current attempt (changes on every pick, also after a skip) */
+  rk = "";
+  private attempt = 0;
+  private callUntil = 0;
+  private wordSet: WordSet;
 
   private queue: string[];
   private words: string[];
@@ -85,15 +89,14 @@ export class DrawGame implements Game {
   /** points per player for each finished round: perRound.get(id)[round-1] */
   private perRound = new Map<string, number[]>();
 
-  // host-only view
-  strokes: Stroke[] = [];
   feed: FeedItem[] = [];
-  listeners = new Set<(ev: "stroke" | "redraw", s?: Stroke, pts?: [number, number][]) => void>();
 
   constructor(private ctx: GameCtx, opts: DrawOptions) {
     this.seconds = opts.seconds;
     this.revealMs = opts.revealMs ?? 6000;
     this.prepMs = Math.max(0, opts.prepMs ?? DEFAULT_PREP_MS);
+    this.callMs = Math.max(5_000, opts.callMs ?? DEFAULT_CALL_MS);
+    this.wordSet = opts.wordSet ?? "easy";
     this.images = opts.images ?? {};
     const ready = [...ctx.players.values()].filter((p) => p.ready);
     this.queue = shuffle(ready.map((p) => p.id));
@@ -105,7 +108,7 @@ export class DrawGame implements Game {
   }
 
   private pool(): string[] {
-    return shuffle(this.customOnly ? this.custom : [...this.custom, ...WORDS]);
+    return shuffle(this.customOnly ? this.custom : [...this.custom, ...builtinWords(this.wordSet)]);
   }
 
   private nextWord(): void {
@@ -148,20 +151,30 @@ export class DrawGame implements Game {
       return;
     }
     this.round++;
-    this.stage = "prep";
+    this.stage = "call";
+    this.attempt++;
+    this.rk = `${this.sid}:${this.attempt}`;
     this.drawerId = drawer.id;
     this.rerolls = 1;
     this.solved.clear();
     this.solveOrder = [];
     this.solveMs.clear();
-    this.strokes = [];
     this.feed = [];
     this.nextWord();
     this.startedAt = 0;
     this.endsAt = 0;
+    this.prepUntil = 0;
+    this.callUntil = this.ctx.now() + this.callMs;
+    this.pushPad();
+    this.ctx.touch(true);
+  }
+
+  /** the picked player pressed "ready" on the drawing pad: the word + picture appear there and the countdown starts */
+  private beginPrep() {
+    if (this.stage !== "call") return;
+    this.stage = "prep";
     this.prepUntil = this.ctx.now() + this.prepMs;
-    this.sendWord();
-    this.emit("redraw");
+    this.pushPad();
     if (this.prepMs <= 0) this.beginDrawing();
     else this.ctx.touch(true);
   }
@@ -173,6 +186,7 @@ export class DrawGame implements Game {
     this.startedAt = this.ctx.now();
     this.endsAt = this.startedAt + this.seconds * 1000;
     this.guessers = [...this.ctx.players.values()].filter((p) => p.id !== this.drawerId && this.ctx.online(p)).length;
+    this.pushPad();
     this.ctx.touch(true);
   }
 
@@ -238,8 +252,8 @@ export class DrawGame implements Game {
    * The round is voided - points already given in it are taken back and it does not count -
    * and the next ready player draws a fresh word with a full timer.
    */
-  skipDrawer(): boolean {
-    if (this.stage !== "draw" && this.stage !== "prep") return false;
+  skipDrawer(reason = "skipped"): boolean {
+    if (this.stage !== "draw" && this.stage !== "prep" && this.stage !== "call") return false;
     const skipped = this.ctx.players.get(this.drawerId);
     for (const [id, pts] of this.solved) {
       this.ctx.award(id, -pts);
@@ -250,8 +264,8 @@ export class DrawGame implements Game {
     this.skips++;
     const before = this.round;
     this.nextRound(this.drawerId);
-    if (this.stage === "draw" || this.stage === "prep") {
-      this.feed.push({ name: "Host", text: `skipped ${skipped?.name ?? "the drawer"} – new drawer!`, ok: false, at: this.ctx.now() });
+    if (this.stage === "call") {
+      this.feed.push({ name: "Host", text: `${reason} ${skipped?.name ?? "the drawer"} – new drawer!`, ok: false, at: this.ctx.now() });
     } else if (before >= 0 && this.history.length === 0) {
       // nobody left to draw and nothing was played
       this.ctx.touch();
@@ -263,12 +277,33 @@ export class DrawGame implements Game {
 
   skips = 0;
 
-  private sendWord() {
-    this.ctx.send(this.drawerId, { t: "word", word: this.display, round: this.round, rerolls: this.rerolls, emoji: this.emoji, img: this.img });
+  /** the secret for the pad: the word and picture exist only while the drawer is getting ready / drawing */
+  padMsg(): PadSecret {
+    const live = this.stage === "prep" || this.stage === "draw";
+    return {
+      t: "pad",
+      rk: this.rk,
+      word: live ? this.display : undefined,
+      emoji: live ? this.emoji : undefined,
+      img: live ? this.img : undefined,
+      rerolls: this.rerolls
+    };
   }
 
-  private emit(ev: "stroke" | "redraw", s?: Stroke, pts?: [number, number][]) {
-    this.listeners.forEach((l) => l(ev, s, pts));
+  private pushPad() {
+    this.ctx.sendPad(this.padMsg());
+  }
+
+  /** pad -> host: "ready" (stands at the pad) and word re-roll */
+  onPad(m: any): void {
+    if (!m || m.rk !== this.rk) return;
+    if (m.t === "padReady") this.beginPrep();
+    else if (m.t === "padReroll" && (this.stage === "prep" || this.stage === "draw") && this.rerolls > 0 && this.solved.size === 0) {
+      this.rerolls--;
+      this.nextWord();
+      this.pushPad();
+      this.ctx.touch(true);
+    }
   }
 
   private hint(): string {
@@ -309,83 +344,38 @@ export class DrawGame implements Game {
   }
 
   onMsg(p: Player, m: any): void {
-    const isDrawer = p.id === this.drawerId;
-    if (this.stage === "prep") {
-      if (!isDrawer) return;
-      if (m.t === "go") this.beginDrawing();
-      else if (m.t === "reroll" && this.rerolls > 0) {
-        this.rerolls--;
-        this.nextWord();
-        this.sendWord();
-        this.ctx.touch();
-      }
-      return;
+    if (this.stage !== "draw" || m.t !== "guess") return;
+    if (p.id === this.drawerId || this.solved.has(p.id)) return;
+    const text = String(m.text ?? "").slice(0, 40);
+    if (!text.trim()) return;
+    const ok = this.accepted.includes(normalizeGuess(text));
+    if (ok) {
+      const now = this.ctx.now();
+      const remaining = Math.max(0, this.endsAt - now);
+      const pts = BASE_POINTS + Math.round((SPEED_MAX * remaining) / (this.seconds * 1000));
+      const ms = Math.max(0, now - this.startedAt);
+      this.solved.set(p.id, pts);
+      this.solveOrder.push(p.id);
+      this.solveMs.set(p.id, ms);
+      this.gain(p.id, pts);
+      this.ctx.send(p.id, { t: "guessOk", points: pts });
+      this.feed.push({ name: p.name, text: "", ok: true, at: this.ctx.now() });
+      if (this.guessers > 0 && this.solved.size >= Math.ceil(this.guessers * 0.9)) this.endRound();
+    } else {
+      this.feed.push({ name: p.name, text, ok: false, at: this.ctx.now() });
     }
-    if (this.stage !== "draw") return;
-    switch (m.t) {
-      case "guess": {
-        if (isDrawer || this.solved.has(p.id)) return;
-        const text = String(m.text ?? "").slice(0, 40);
-        if (!text.trim()) return;
-        const ok = this.accepted.includes(normalizeGuess(text));
-        if (ok) {
-          const now = this.ctx.now();
-          const remaining = Math.max(0, this.endsAt - now);
-          const pts = BASE_POINTS + Math.round((SPEED_MAX * remaining) / (this.seconds * 1000));
-          const ms = Math.max(0, now - this.startedAt);
-          this.solved.set(p.id, pts);
-          this.solveOrder.push(p.id);
-          this.solveMs.set(p.id, ms);
-          this.gain(p.id, pts);
-          this.ctx.send(p.id, { t: "guessOk", points: pts });
-          this.feed.push({ name: p.name, text: "", ok: true, at: this.ctx.now() });
-          if (this.guessers > 0 && this.solved.size >= Math.ceil(this.guessers * 0.9)) this.endRound();
-        } else {
-          this.feed.push({ name: p.name, text, ok: false, at: this.ctx.now() });
-        }
-        if (this.feed.length > 40) this.feed.splice(0, this.feed.length - 40);
-        this.ctx.touch();
-        break;
-      }
-      case "stroke": {
-        if (!isDrawer) return;
-        const pts = (m.pts as [number, number][]).slice(0, 80).map(([x, y]) => [clamp01(x), clamp01(y)] as [number, number]);
-        if (!pts.length) return;
-        let s = this.strokes.find((x) => x.sid === m.sid);
-        if (!s) {
-          s = { sid: m.sid, c: String(m.c).slice(0, 9), w: Math.max(1, Math.min(40, Number(m.w) || 4)), pts: [] };
-          this.strokes.push(s);
-        }
-        s.pts.push(...pts);
-        this.emit("stroke", s, pts);
-        break;
-      }
-      case "clear":
-        if (!isDrawer) return;
-        this.strokes = [];
-        this.emit("redraw");
-        break;
-      case "undo":
-        if (!isDrawer) return;
-        this.strokes.pop();
-        this.emit("redraw");
-        break;
-      case "reroll":
-        if (!isDrawer || this.rerolls <= 0 || this.solved.size > 0) return;
-        this.rerolls--;
-        this.nextWord();
-        this.sendWord();
-        this.ctx.touch();
-        break;
-    }
+    if (this.feed.length > 40) this.feed.splice(0, this.feed.length - 40);
+    this.ctx.touch();
   }
 
-  onJoin(p: Player) {
-    if (p.id === this.drawerId && (this.stage === "draw" || this.stage === "prep")) this.sendWord();
-  }
+  onJoin(_p: Player) {}
 
   tick(now: number): void {
-    if (this.stage === "prep") {
+    if (this.stage === "call") {
+      // the walk-to-the-pad clock only runs while the pad is connected, so a pad that is off never burns through the players
+      if (!this.ctx.padOnline()) this.callUntil = now + this.callMs;
+      else if (now >= this.callUntil) this.skipDrawer("didn't reach the panel:");
+    } else if (this.stage === "prep") {
       if (now >= this.prepUntil) this.beginDrawing();
     } else if (this.stage === "draw") {
       const total = this.endsAt - this.startedAt;
@@ -399,7 +389,27 @@ export class DrawGame implements Game {
   }
 
   stop(): void {
-    this.listeners.clear();
+    this.rk = ""; // late messages from the pad are ignored
+    this.ctx.sendPad({ t: "pad", rk: "", rerolls: 0 });
+  }
+
+  private recap(): DrawPub["recap"] {
+    const last = this.history[this.history.length - 1];
+    if (!last) return undefined;
+    return {
+      solvers: last.solvers.slice(0, 6).map((s) => ({ name: s.name, ms: s.ms, points: s.points })),
+      drawerPoints: last.drawerPoints,
+      solvedCount: last.solvers.length
+    };
+  }
+
+  private awards(): DrawPub["awards"] {
+    const fastest = this.history.flatMap((h) => h.solvers.map((s) => ({ ...s, word: h.word }))).sort((a, b) => a.ms - b.ms)[0];
+    const artist = [...this.history].sort((a, b) => b.drawerPoints - a.drawerPoints)[0];
+    return {
+      fastest: fastest ? { name: fastest.name, ms: fastest.ms, word: fastest.word } : undefined,
+      artist: artist && artist.drawerPoints > 0 ? { name: artist.drawerName, points: artist.drawerPoints, word: artist.word } : undefined
+    };
   }
 
   pub(): DrawPub {
@@ -410,6 +420,13 @@ export class DrawGame implements Game {
       rounds: this.rounds,
       drawerId: this.drawerId,
       drawerName: drawer?.name ?? "",
+      rk: this.rk,
+      callMs: this.callMs,
+      callEndsAt: this.stage === "call" ? this.callUntil : undefined,
+      padOnline: this.ctx.padOnline(),
+      feed: this.feed.slice(-8).map(({ name, text, ok }) => ({ name, text, ok })),
+      recap: this.stage === "reveal" ? this.recap() : undefined,
+      awards: this.stage === "over" ? this.awards() : undefined,
       hint: this.stage === "draw" ? this.hint() : "",
       seconds: this.seconds,
       prepMs: this.prepMs,
@@ -434,10 +451,4 @@ export class DrawGame implements Game {
               }))
     };
   }
-}
-
-function clamp01(n: number) {
-  n = Number(n);
-  if (!Number.isFinite(n)) return 0;
-  return Math.max(0, Math.min(1, n));
 }

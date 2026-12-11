@@ -23,10 +23,32 @@ const CARDS: [string, string][] = [
   ["heart", "❤️"], ["skull", "💀"], ["teeth|tooth", "🦷"]
 ];
 
-/** built-in word entries ("word" or "word|alt|alt") */
-export const WORDS: string[] = CARDS.map(([w]) => w);
+// "Complicated" set for the DEMO / serious rounds: scenes, actions and combos, with composite emoji pictures.
+const HARD_CARDS: [string, string][] = [
+  ["lighthouse", "🗼🌊"], ["submarine", "🚢🌊🐟"], ["space station", "🛰️🧑‍🚀"], ["time machine", "⏳🚪"], ["hot air balloon", "🎈🧺☁️"],
+  ["haunted house", "🏚️👻🌙"], ["roller coaster", "🎢😱"], ["fire station", "🚒🏢🔥"], ["wind turbine", "🌬️⚡"], ["waterfall", "💧⛰️🌲"],
+  ["northern lights", "🌌💚"], ["desert island", "🏝️🌴🥥"], ["snow globe", "🔮❄️🏠"], ["music festival", "🎪🎶🎸"], ["night market", "🏮🍢🌙"],
+  ["floating market", "🛶🍍🧺"], ["elephant parade", "🐘🐘🎉"], ["chef cooking", "🧑‍🍳🍳🔥"], ["robot barista", "🤖☕"], ["dentist visit", "🦷🧑‍⚕️"],
+  ["lost in a maze", "🌽🧍❓"], ["treasure map", "🗺️❌🏴‍☠️"], ["pirate ship", "🏴‍☠️⛵🌊"], ["magic show", "🎩🐇✨"], ["circus tent", "🎪🤹"],
+  ["tennis match", "🎾🏟️"], ["marathon", "🏃🏅"], ["scuba diving", "🤿🐠"], ["rock climbing", "🧗⛰️"], ["surfing", "🏄🌊"],
+  ["skiing", "⛷️🏔️"], ["yoga class", "🧘☮️"], ["birthday party", "🎂🎈🎁"], ["thai massage", "💆🌿"], ["songkran", "💦🐘🎉"],
+  ["loy krathong", "🪔🌕🛶"], ["street food", "🍜🛺🔥"], ["mango sticky rice", "🥭🍚"], ["tom yum", "🍲🦐🌶️"], ["traffic police", "👮🚦"],
+  ["airport security", "✈️🛃🧳"], ["power outage", "💡❌🌩️"], ["flat tire", "🚗🛞💨"], ["moving house", "📦🚚🏠"], ["rainy commute", "🌧️🚇🌂"],
+  ["video call", "💻👥📞"], ["online shopping", "🛒📦📱"], ["selfie stick", "🤳🪄"], ["karaoke night", "🎤🌃🍻"], ["board game night", "🎲♟️🍕"],
+  ["science lab", "🧪🔬"], ["mass spectrometer", "⚗️📈"], ["dna double helix", "🧬"], ["blood test", "🩸💉"], ["microscope", "🔬🦠"],
+  ["newborn baby", "👶🍼"], ["x-ray", "🩻🦴"], ["hospital bed", "🏥🛏️"], ["barcode scanner", "▮▯▮📡"], ["label printer", "🖨️🏷️"]
+];
 
-const EMOJI = new Map<string, string>(CARDS.map(([w, e]) => [normalizeGuess(w.split("|")[0]), e]));
+/** built-in word entries ("word" or "word|alt|alt") */
+export const EASY_WORDS: string[] = CARDS.map(([w]) => w);
+export const HARD_WORDS: string[] = HARD_CARDS.map(([w]) => w);
+export const WORDS = EASY_WORDS;
+export type WordSet = "easy" | "hard" | "both";
+export function builtinWords(set: WordSet): string[] {
+  return set === "easy" ? EASY_WORDS : set === "hard" ? HARD_WORDS : [...EASY_WORDS, ...HARD_WORDS];
+}
+
+const EMOJI = new Map<string, string>([...CARDS, ...HARD_CARDS].map(([w, e]) => [normalizeGuess(w.split("|")[0]), e]));
 
 /** emoji reference picture for a built-in word, if it has one */
 export function emojiFor(display: string): string | undefined {

@@ -11,7 +11,6 @@ export interface ClientView {
   state: PubState | null;
   /** host clock minus local clock (ms) */
   offset: number;
-  word?: { word: string; round: number; rerolls: number; emoji?: string; img?: string };
   card?: number[][];
   lastGuessPoints?: { points: number; at: number };
   roundResult?: Extract<PrivMsg, { t: "roundResult" }>;
@@ -28,7 +27,6 @@ export class PlayerClient {
   private unsubs: (() => void)[] = [];
   private hb?: ReturnType<typeof setInterval>;
   private retry?: ReturnType<typeof setInterval>;
-  private sid = 0;
 
   constructor(public tr: Transport, public room: string, public id: string, name: string) {
     this.view.name = name;
@@ -69,21 +67,15 @@ export class PlayerClient {
     const prev = this.view.state?.game;
     if (!s.game) {
       this.view.card = undefined;
-      this.view.word = undefined;
       this.view.claim = undefined;
     } else if (prev && prev !== s.game) {
       if (prev === "bingo") {
         this.view.card = undefined;
         this.view.claim = undefined;
       }
-      if (prev === "draw") {
-        this.view.word = undefined;
-        this.view.roundResult = undefined;
-      }
+      if (prev === "draw") this.view.roundResult = undefined;
     }
     if (!s.game) this.view.roundResult = undefined;
-    const g = s.g as { round?: number } | undefined;
-    if (this.view.word && g?.round !== undefined && g.round !== this.view.word.round) this.view.word = undefined;
     this.view.state = s;
     this.emit();
   }
@@ -95,9 +87,6 @@ export class PlayerClient {
         break;
       case "me":
         Object.assign(this.view, { score: m.score, ready: m.ready, rank: m.rank });
-        break;
-      case "word":
-        this.view.word = { word: m.word, round: m.round, rerolls: m.rerolls, emoji: m.emoji, img: m.img };
         break;
       case "card":
         this.view.card = m.card;
@@ -125,25 +114,6 @@ export class PlayerClient {
   }
   guess(text: string) {
     this.send({ t: "guess", id: this.id, text });
-  }
-  stroke(c: string, w: number, pts: [number, number][], sid: number) {
-    this.send({ t: "stroke", id: this.id, sid, c, w, pts });
-  }
-  newStrokeId() {
-    return ++this.sid + Math.floor(Math.random() * 1e6) * 1000;
-  }
-  clear() {
-    this.send({ t: "clear", id: this.id });
-  }
-  undo() {
-    this.send({ t: "undo", id: this.id });
-  }
-  reroll() {
-    this.send({ t: "reroll", id: this.id });
-  }
-  /** drawer: hide the reference picture and start the clock */
-  go() {
-    this.send({ t: "go", id: this.id });
   }
   claim() {
     this.send({ t: "claim", id: this.id });

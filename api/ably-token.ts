@@ -4,6 +4,8 @@ import { createHash, timingSafeEqual } from "node:crypto";
 
 // Vercel serverless function: issues short-lived Ably tokens so the API key never reaches the browser.
 //  - role=host   needs HOST_PASSWORD (if set); gets full access to the room's channels
+//  - role=pad    (the iPad) needs DRAW_PASSWORD (falls back to HOST_PASSWORD); may read the secret word channel and publish strokes
+//  - role=stage  (big screen) is read-only: public state + live strokes, no password
 //  - role=player gets the minimum: subscribe to state + own private channel, publish to the host inbox only
 // so a player can never publish game state or impersonate the host.
 
@@ -15,15 +17,15 @@ export default async function handler(req: any, res: any) {
   if (!key) return res.status(500).json({ error: "ABLY_API_KEY is not set" });
 
   const p: Record<string, any> = { ...(req.query || {}), ...(typeof req.body === "object" && req.body ? req.body : {}) };
-  const role = p.role === "host" ? "host" : "player";
+  const role: "host" | "pad" | "stage" | "player" = p.role === "host" || p.role === "pad" || p.role === "stage" ? p.role : "player";
   const room = String(p.room || "");
   if (!/^[A-Z]{4}$/.test(room)) return res.status(400).json({ error: "bad room" });
 
   let capability: Record<string, capabilityOp[]>;
   let clientId: string;
 
-  if (role === "host") {
-    const expected = process.env.HOST_PASSWORD;
+  if (role === "host" || role === "pad") {
+    const expected = role === "host" ? process.env.HOST_PASSWORD : process.env.DRAW_PASSWORD || process.env.HOST_PASSWORD;
     if (expected) {
       const given = String(p.password || "");
       if (!timingSafeEqual(sha(given), sha(expected))) {
@@ -31,8 +33,24 @@ export default async function handler(req: any, res: any) {
         return res.status(401).json({ error: "wrong password" });
       }
     }
-    clientId = `host-${room}`;
-    capability = { [`opl:${room}:*`]: ["publish", "subscribe"] };
+    if (role === "host") {
+      clientId = `host-${room}`;
+      capability = { [`opl:${room}:*`]: ["publish", "subscribe"] };
+    } else {
+      clientId = `pad-${room}`;
+      capability = {
+        [`opl:${room}:state`]: ["subscribe", "history"],
+        [`opl:${room}:pad`]: ["subscribe", "history"],
+        [`opl:${room}:padin`]: ["publish"],
+        [`opl:${room}:draw`]: ["publish"]
+      };
+    }
+  } else if (role === "stage") {
+    clientId = `stage-${room}`;
+    capability = {
+      [`opl:${room}:state`]: ["subscribe", "history"],
+      [`opl:${room}:draw`]: ["subscribe", "history"]
+    };
   } else {
     const pid = String(p.pid || "");
     if (!/^[a-z0-9]{4,24}$/.test(pid)) return res.status(400).json({ error: "bad player id" });

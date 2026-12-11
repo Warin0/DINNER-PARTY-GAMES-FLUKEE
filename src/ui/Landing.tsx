@@ -7,10 +7,14 @@ export function Landing() {
       <div className="hero">
         <div className="herologo">🎨</div>
         <h1>Draw &amp; Guess</h1>
-        <p className="muted">One big screen, up to 80 phones. Draw the secret word — everyone else races to guess it.</p>
+        <p className="muted">A stage screen, a drawing iPad, up to 80 phones. Draw the secret word — everyone else races to guess it.</p>
       </div>
       <div className="card stack">
-        <a className="btn big" href="/host">📺 Host on the big screen</a>
+        <a className="btn big" href="/host">🎛️ Host control panel</a>
+        <div className="row">
+          <a className="btn alt" href="/stage">📺 Stage screen</a>
+          <a className="btn alt" href="/draw">🖊️ Drawing pad</a>
+        </div>
         <div className="divider">or join a game</div>
         <form
           className="stack"

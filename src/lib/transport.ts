@@ -11,11 +11,11 @@ export interface Transport {
 
 // ---------- Ably (production, works across devices) ----------
 export interface AuthOpts {
-  role: "host" | "player";
+  role: "host" | "player" | "pad" | "stage";
   room: string;
   /** player id (players only) */
   pid?: string;
-  /** host password (hosts only) */
+  /** host password (role host) or drawing-pad password (role pad) */
   password?: string;
 }
 
@@ -78,8 +78,8 @@ export class AblyTransport implements Transport {
       if (c.reason) this.lastError = fmtErr(c.reason);
     });
   }
-  private chan(name: string, rewind = false) {
-    return rewind ? this.client.channels.get(name, { params: { rewind: "1" } }) : this.client.channels.get(name);
+  private chan(name: string, rewind?: string) {
+    return rewind ? this.client.channels.get(name, { params: { rewind } }) : this.client.channels.get(name);
   }
   publish(channel: string, data: unknown) {
     this.chan(channel).publish("m", data as any).catch((e: any) => {
@@ -87,8 +87,14 @@ export class AblyTransport implements Transport {
     });
   }
   subscribe(channel: string, cb: (data: any) => void) {
-    // phones replay the most recent public state when they attach, so late joiners never wait for the next update
-    const ch = this.chan(channel, this.o.role === "player" && channel.endsWith(":state"));
+    // late joiners replay the most recent public state / pad message when they attach, so they never wait for the next update
+    const r = this.o.role;
+    const rewind =
+      channel.endsWith(":state") && r !== "host" ? "1"
+      : channel.endsWith(":pad") && r === "pad" ? "1"
+      : channel.endsWith(":draw") && (r === "stage" || r === "host") ? "2m"
+      : undefined;
+    const ch = this.chan(channel, rewind);
     const listener = (msg: Message) => cb(msg.data);
     ch.subscribe("m", listener).catch((e: any) => {
       this.lastError = `subscribe failed (${channel.split(":").slice(2).join(":")}): ${fmtErr(e)}`;

@@ -2,7 +2,10 @@
 // Channels:
 //   opl:<room>:state       host -> everyone      (low-rate public snapshot)
 //   opl:<room>:in:<0..7>   players -> host       (sharded so no channel exceeds ~50 msg/s)
-//   opl:<room>:p:<id>      host -> one player    (private: word, bingo card, results)
+//   opl:<room>:p:<id>      host -> one player    (private: bingo card, results)
+//   opl:<room>:pad         host -> drawing pad   (private: the secret word + picture, only the pad can read it)
+//   opl:<room>:padin       pad -> host           (ready / re-roll / heartbeat)
+//   opl:<room>:draw        pad -> stage + host   (live strokes)
 
 export type GameId = "draw" | "bingo" | "race";
 export const SHARDS = 8;
@@ -17,13 +20,50 @@ export const channels = {
   state: (room: string) => `opl:${room}:state`,
   inboxFor: (room: string, id: string) => `opl:${room}:in:${shard(id)}`,
   inbox: (room: string, n: number) => `opl:${room}:in:${n}`,
-  priv: (room: string, id: string) => `opl:${room}:p:${id}`
+  priv: (room: string, id: string) => `opl:${room}:p:${id}`,
+  pad: (room: string) => `opl:${room}:pad`,
+  padin: (room: string) => `opl:${room}:padin`,
+  draw: (room: string) => `opl:${room}:draw`
 };
+
+// ---------- drawing pad (iPad) <-> host ----------
+/** what only the drawing pad may know about the current round */
+export interface PadSecret {
+  t: "pad";
+  /** round key; changes on every attempt (also after a skipped drawer) */
+  rk: string;
+  word?: string;
+  emoji?: string;
+  img?: string;
+  rerolls: number;
+}
+export type PadIn =
+  | { t: "padHello" }
+  | { t: "padReady"; rk: string }
+  | { t: "padReroll"; rk: string };
+/** live drawing, pad -> stage */
+export type DrawMsg =
+  | { t: "stroke"; rk: string; sid: number; c: string; w: number; pts: [number, number][] }
+  | { t: "clear"; rk: string }
+  | { t: "undo"; rk: string };
 
 // ---------- public state (host -> all phones) ----------
 export interface DrawPub {
-  /** prep = the drawer is looking at the word + picture; the clock has not started yet */
-  stage: "prep" | "draw" | "reveal" | "over";
+  /** call = the picked player walks to the drawing pad and presses "ready"; prep = the countdown before the clock starts */
+  stage: "call" | "prep" | "draw" | "reveal" | "over";
+  /** round key (see PadSecret.rk) */
+  rk: string;
+  /** when the walk-to-the-pad window runs out and somebody else is picked (stage "call") */
+  callEndsAt?: number;
+  /** length of the walk-to-the-pad window (ms) */
+  callMs: number;
+  /** is the drawing pad connected */
+  padOnline: boolean;
+  /** latest guesses for the big screen */
+  feed: { name: string; text: string; ok: boolean }[];
+  /** the round's result, during the reveal */
+  recap?: { solvers: { name: string; ms: number; points: number }[]; drawerPoints: number; solvedCount: number };
+  awards?: { fastest?: { name: string; ms: number; word: string }; artist?: { name: string; points: number; word: string } };
   round: number;
   rounds: number;
   drawerId: string;
@@ -79,7 +119,6 @@ export interface PubState {
 export type PrivMsg =
   | { t: "welcome"; id: string; name: string; color: string; score: number; ready: boolean }
   | { t: "me"; score: number; ready: boolean; rank: number }
-  | { t: "word"; word: string; round: number; rerolls: number; emoji?: string; img?: string }
   | { t: "card"; card: number[][] }
   | { t: "guessOk"; points: number }
   | {
@@ -107,11 +146,6 @@ export type InMsg =
   | { t: "hello"; id: string }
   | { t: "ready"; id: string; ready: boolean }
   | { t: "guess"; id: string; text: string }
-  | { t: "stroke"; id: string; sid: number; c: string; w: number; pts: [number, number][] }
-  | { t: "clear"; id: string }
-  | { t: "undo"; id: string }
-  | { t: "reroll"; id: string }
-  | { t: "go"; id: string }
   | { t: "claim"; id: string }
   | { t: "steps"; id: string; n: number };
 

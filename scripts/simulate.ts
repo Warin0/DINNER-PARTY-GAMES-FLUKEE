@@ -3,6 +3,7 @@
 import { HostEngine } from "../src/engine/host";
 import { hasWin } from "../src/engine/bingo";
 import { PlayerClient } from "../src/lib/client";
+import { PadClient, StageClient } from "../src/lib/pad";
 import { MemoryBus, MemoryTransport } from "../src/lib/transport";
 import { WORDS, parseCustomWords } from "../src/lib/words";
 
@@ -22,7 +23,18 @@ const bots: PlayerClient[] = [];
 for (let i = 0; i < N; i++) {
   bots.push(new PlayerClient(new MemoryTransport(bus), "TEST", `bot-${i}`, `Bot ${i}`));
 }
+// the iPad (drawing pad) and the big screen (stage) join the same room as extra clients
+const pad = new PadClient(new MemoryTransport(bus), "TEST");
+const stage = new StageClient(new MemoryTransport(bus), "TEST");
+let autoReady = true;
+const readyTimer = setInterval(() => {
+  const g = pad.state?.game === "draw" ? (pad.state.g as any) : null;
+  if (autoReady && g?.stage === "call" && g.rk) pad.ready(g.rk);
+}, 40);
+const pubOf = () => (host.game as any).pub();
+const secretOf = () => (pad.secret && pad.secret.rk === pubOf().rk ? pad.secret : null);
 await sleep(300);
+check("drawing pad is seen online by the host", host.padOnline());
 check("80 players joined", host.players.size === N, `(${host.players.size})`);
 
 bots.forEach((b, i) => i % 2 === 0 && b.setReady(true)); // 40 ready
@@ -38,21 +50,24 @@ mark("draw");
   let correct = 0;
   let strokesSeen = 0;
   const dg = host.game as any;
-  dg.listeners.add((ev: string) => ev === "stroke" && strokesSeen++);
+  stage.store.listeners.add((ev: string) => ev === "stroke" && strokesSeen++);
   for (let round = 1; round <= 3; round++) {
     await sleep(500);
     const pub = (host.game as any).pub();
-    const drawer = bots.find((b) => b.id === pub.drawerId)!;
+    for (let t = 0; t < 40 && !(pubOf().stage === "draw" && pubOf().round === round); t++) await sleep(100);
+    const pub2 = pubOf();
+    const drawer = bots.find((b) => b.id === pub2.drawerId)!;
     seenDrawers.add(drawer.id);
     check(`round ${round}: drawer is a ready player`, host.players.get(drawer.id)!.ready);
-    check(`round ${round}: drawer got a word privately`, !!drawer.view.word);
-    // nobody else received the word
-    const leaked = bots.filter((b) => b !== drawer && b.view.word?.round === round).length;
-    check(`round ${round}: word not leaked to guessers`, leaked === 0);
-    const word = drawer.view.word!.word;
+    check(`round ${round}: the pad (only) got the word`, !!secretOf()?.word);
+    const word = secretOf()!.word!;
+    check(`round ${round}: word is not in the public state`, !JSON.stringify(pub2).toLowerCase().includes(`"${word.toLowerCase()}"`) && !pub2.hint.includes(word));
+    check(`round ${round}: word not leaked to any phone`, bots.every((b) => !JSON.stringify(b.view).includes(`"${word}"`)));
     for (let k = 0; k < 6; k++) {
-      drawer.stroke("#000", 4, [[0.1 * k, 0.2], [0.1 * k + 0.05, 0.3]], drawer.newStrokeId());
+      pad.stroke(pub2.rk, "#000", 4, [[0.1 * k, 0.2], [0.1 * k + 0.05, 0.3]], pad.newStrokeId());
     }
+    await sleep(100);
+    check(`round ${round}: strokes reached the stage`, stage.store.rk === pub2.rk && stage.store.strokes.length === 6, `(${stage.store.strokes.length})`);
     // 30 wrong guesses, 20 correct guesses (some with the Thai/English alternatives n/a)
     bots.filter((b) => b !== drawer).slice(0, 30).forEach((b) => b.guess("definitely wrong"));
     const correctBots = bots.filter((b) => b !== drawer).slice(30, 50);
@@ -69,7 +84,7 @@ mark("draw");
   await sleep(1200);
   check("game over after configured rounds", (host.game as any).pub().stage === "over", `(${(host.game as any).pub().stage})`);
   check("3 different drawers", seenDrawers.size === 3);
-  check("strokes reached host", strokesSeen >= 18, `(${strokesSeen})`);
+  check("strokes reached the stage", strokesSeen >= 18, `(${strokesSeen})`);
   check("guessers earned points", [...host.players.values()].some((p) => p.score >= 50));
   // a non-ready player must never draw
   check("no unready drawer", [...seenDrawers].every((id) => host.players.get(id)!.ready));
@@ -88,9 +103,10 @@ mark("custom-draw");
   await sleep(500);
   const shown: string[] = [];
   for (let round = 1; round <= 3; round++) {
-    const pub = (host.game as any).pub();
+    for (let t = 0; t < 40 && !(pubOf().stage === "draw" && pubOf().round === round); t++) await sleep(100);
+    const pub = pubOf();
     const drawer = bots.find((b) => b.id === pub.drawerId)!;
-    const w = drawer.view.word!.word;
+    const w = secretOf()!.word!;
     shown.push(w);
     // guess using the second accepted answer where there is one
     const guesser = bots.find((b) => b !== drawer && b.id !== pub.drawerId)!;
@@ -123,7 +139,7 @@ mark("scoring");
     const pub = dg.pub();
     const drawer = bots.find((b) => b.id === pub.drawerId)!;
     drawers.push(drawer.id);
-    const word = drawer.view.word!.word;
+    const word = secretOf()!.word!;
     fast.guess(word); // immediately
     await sleep(1600);
     slow.guess(word); // ~1.6 s later
@@ -173,10 +189,10 @@ mark("skip");
   host.startGame({ game: "draw", opts: { rounds: 2, seconds: 5, revealMs: 300, prepMs: 0 } });
   await sleep(400);
   const dg = host.game as any;
+  for (let t = 0; t < 30 && dg.pub().stage !== "draw"; t++) await sleep(100);
   const first = dg.pub().drawerId;
-  const firstBot = bots.find((b) => b.id === first)!;
   const guesser = bots.find((b) => b.id !== first && !readyIds.includes(b.id))!;
-  guesser.guess(firstBot.view.word!.word);
+  guesser.guess(secretOf()!.word!);
   await sleep(300);
   check("a guess was scored before the skip", host.players.get(guesser.id)!.score >= 100 && dg.pub().solvedCount === 1);
   const roundBefore = dg.pub().round;
@@ -184,14 +200,13 @@ mark("skip");
   await sleep(200);
   const p2 = dg.pub();
   check("new drawer is somebody else", p2.drawerId !== first && readyIds.includes(p2.drawerId), `(${first} -> ${p2.drawerId})`);
-  check("round number unchanged (skipped round does not count)", p2.round === roundBefore && p2.stage === "draw");
+  check("round number unchanged (skipped round does not count)", p2.round === roundBefore && (p2.stage === "call" || p2.stage === "draw"));
   check("points from the voided round were taken back", host.players.get(guesser.id)!.score === 0 && dg.totalOf(guesser.id) === 0, `(score ${host.players.get(guesser.id)!.score})`);
-  check("new round starts clean with full timer", p2.solvedCount === 0 && p2.endsAt - p2.startedAt === 5000);
-  const newBot = bots.find((b) => b.id === p2.drawerId)!;
-  check("new drawer received a word", !!newBot.view.word && newBot.view.word.round === p2.round);
-  check("skip not allowed outside the drawing stage", (() => { const g2 = new (dg.constructor)(host.ctx, { rounds: 1, seconds: 5 }); g2.stage = "reveal"; return g2.skipDrawer() === false; })());
+  check("new round starts clean", p2.solvedCount === 0 && p2.rk !== undefined);
+  for (let t = 0; t < 30 && dg.pub().stage !== "draw"; t++) await sleep(100);
+  check("pad got a fresh word for the new attempt", !!secretOf()?.word && secretOf()!.rk === dg.pub().rk);
   // finish the game: round 1 (new drawer) then round 2 needs a second lap
-  guesser.guess(newBot.view.word!.word);
+  guesser.guess(secretOf()!.word!);
   await sleep(300);
   for (let t = 0; t < 80 && dg.pub().stage === "draw" && dg.pub().round === 1; t++) await sleep(100);
   for (let t = 0; t < 40 && !(dg.pub().round === 2 && dg.pub().stage === "draw"); t++) await sleep(100);
@@ -200,60 +215,82 @@ mark("skip");
   check("round 2 drawer differs from round 1's", p3.drawerId !== p2.drawerId);
   const sk = dg.skipDrawer();
   await sleep(200);
-  check("skipping again in round 2 works and stays on round 2", sk && dg.pub().round === 2 && dg.pub().stage === "draw");
+  check("skipping again in round 2 works and stays on round 2", sk && dg.pub().round === 2 && ["call", "prep", "draw"].includes(dg.pub().stage));
   for (let t = 0; t < 100 && dg.pub().stage !== "over"; t++) await sleep(100);
   check("game finishes with exactly 2 counted rounds", dg.history.length === 2, `(${dg.history.length})`);
+  check("skip not allowed once the game is over", dg.skipDrawer() === false);
   host.endGame();
   evens.forEach((b) => (host.players.get(b.id)!.ready = true));
 }
 
-// ---------- PREP: picture + "I'm ready" ----------
+// ---------- CALL -> READY (on the pad) -> PREP -> DRAW ----------
 mark("prep");
 {
   host.resetScores();
   const img = "data:image/jpeg;base64," + "A".repeat(2000);
-  host.startGame({ game: "draw", opts: { rounds: 2, seconds: 4, revealMs: 300, prepMs: 1500, customWords: ["alpha|a1"], customOnly: true, images: { alpha: img } } });
+  autoReady = false;
+  host.startGame({ game: "draw", opts: { rounds: 2, seconds: 4, revealMs: 300, prepMs: 1500, callMs: 20_000, customWords: ["alpha|a1"], customOnly: true, images: { alpha: img } } });
   await sleep(500);
   const dg = host.game as any;
+  const p0 = dg.pub();
+  check("round starts in 'call': the picked player must walk to the pad", p0.stage === "call" && p0.startedAt === 0 && !!p0.callEndsAt && p0.padOnline === true, JSON.stringify({ s: p0.stage }));
+  check("no word or picture on the pad during the call", !secretOf()?.word && !secretOf()?.img);
+  const drawer = bots.find((b) => b.id === p0.drawerId)!;
+  bots.filter((b) => b !== drawer).slice(0, 5).forEach((b) => b.guess("alpha"));
+  await sleep(200);
+  check("guesses are ignored while the drawer is still walking", dg.pub().solvedCount === 0 && dg.pub().stage === "call");
+  pad.ready("not-the-round-key");
+  await sleep(300);
+  check("a ready with the wrong round key is ignored", dg.pub().stage === "call");
+  pad.ready(p0.rk);
+  await sleep(300);
   const p1 = dg.pub();
-  check("round starts in prep (clock not running)", p1.stage === "prep" && p1.startedAt === 0 && p1.endsAt === 0 && !!p1.prepEndsAt, JSON.stringify({ s: p1.stage }));
-  const drawer = bots.find((b) => b.id === p1.drawerId)!;
-  check("drawer received word + host picture", drawer.view.word?.word === "alpha" && drawer.view.word?.img === img);
-  check("picture not leaked to anyone else", bots.filter((b) => b !== drawer && b.view.word?.round === p1.round).length === 0);
+  check("ready on the pad starts the countdown (clock not running)", p1.stage === "prep" && p1.startedAt === 0 && !!p1.prepEndsAt, JSON.stringify({ s: p1.stage }));
+  check("pad now has word + host picture", secretOf()?.word === "alpha" && secretOf()?.img === img);
+  check("no phone and no public state has the picture", bots.every((b) => !JSON.stringify(b.view).includes("AAAAAAAA")) && !JSON.stringify(dg.pub()).includes("AAAAAAAA"));
   const other = bots.find((b) => b !== drawer)!;
   other.guess("alpha");
   await sleep(300);
-  check("guesses are ignored during prep", dg.pub().solvedCount === 0 && dg.pub().stage === "prep");
-  drawer.reroll();
+  check("guesses are ignored during the countdown", dg.pub().solvedCount === 0 && dg.pub().stage === "prep");
+  pad.reroll(p1.rk);
   await sleep(150);
-  drawer.reroll();
+  pad.reroll(p1.rk);
   await sleep(150);
-  check("one re-roll allowed in prep", dg.rerolls === 0);
-  drawer.go();
-  await sleep(500);
+  check("one re-roll allowed", dg.rerolls === 0);
+  for (let t = 0; t < 30 && dg.pub().stage === "prep"; t++) await sleep(100);
   const p2 = dg.pub();
-  check("go starts the clock", p2.stage === "draw" && p2.endsAt - p2.startedAt === 4000 && p2.prepEndsAt === undefined, JSON.stringify({ s: p2.stage }));
+  check("countdown ends -> clock starts", p2.stage === "draw" && p2.endsAt - p2.startedAt === 4000 && p2.prepEndsAt === undefined, JSON.stringify({ s: p2.stage }));
+  check("picture stays available on the pad while drawing", secretOf()?.img === img);
   other.guess("alpha");
   await sleep(300);
-  check("guessing works after go", dg.pub().solvedCount === 1);
-  // let round 1 end by timeout, round 2 should auto-start drawing after prepMs
-  for (let t = 0; t < 80 && !(dg.pub().round === 2 && dg.pub().stage === "prep"); t++) await sleep(100);
-  check("round 2 begins in prep", dg.pub().round === 2 && dg.pub().stage === "prep");
-  for (let t = 0; t < 40 && dg.pub().stage === "prep"; t++) await sleep(100);
-  check("prep auto-starts drawing when time runs out", dg.pub().stage === "draw");
-  // skip works in prep too
+  check("guessing works after the countdown", dg.pub().solvedCount === 1);
+  for (let t = 0; t < 80 && !(dg.pub().round === 2 && dg.pub().stage === "call"); t++) await sleep(100);
+  check("round 2 begins with a new call", dg.pub().round === 2 && dg.pub().stage === "call" && dg.pub().rk !== p0.rk);
+  check("word is gone from the pad between rounds", !secretOf()?.word);
+  pad.ready(dg.pub().rk);
+  for (let t = 0; t < 40 && dg.pub().stage !== "draw"; t++) await sleep(100);
+  check("round 2 goes call -> prep -> draw", dg.pub().stage === "draw");
   for (let t = 0; t < 80 && dg.pub().stage !== "over"; t++) await sleep(100);
   host.endGame();
-  host.startGame({ game: "draw", opts: { rounds: 1, seconds: 4, revealMs: 300, prepMs: 5000 } });
+
+  // the picked player never shows up: somebody else is called, the round number does not move
+  host.startGame({ game: "draw", opts: { rounds: 1, seconds: 4, revealMs: 300, prepMs: 0, callMs: 5000 } });
   await sleep(300);
   const d2 = host.game as any;
   const first = d2.pub().drawerId;
-  const fb = bots.find((b) => b.id === first)!;
-  check("built-in words come with an emoji picture", !!fb.view.word?.emoji && !fb.view.word?.img);
-  check("skip allowed during prep", d2.skipDrawer() === true);
+  pad.ready(d2.pub().rk);
+  await sleep(400);
+  check("pad receives an emoji picture for built-in words", !!secretOf()?.emoji && !secretOf()?.img);
+  check("host can skip while in the countdown/draw", d2.skipDrawer() === true);
   await sleep(200);
-  check("skip in prep picks someone else and stays in prep", d2.pub().drawerId !== first && d2.pub().stage === "prep" && d2.pub().round === 1);
+  check("skip picks someone else and calls them", d2.pub().drawerId !== first && d2.pub().round === 1 && d2.pub().stage === "call");
+  const second = d2.pub().drawerId;
+  const rkBefore = d2.pub().rk;
+  for (let t = 0; t < 90 && d2.pub().drawerId === second; t++) await sleep(100);
+  check("nobody at the pad for 5 s -> next player is called automatically", d2.pub().drawerId !== second && d2.pub().rk !== rkBefore && d2.pub().round === 1 && d2.pub().stage === "call", JSON.stringify({ s: d2.pub().stage, r: d2.pub().round }));
+  check("the walk-up timeout leaves a note in the feed", d2.pub().feed.some((f: any) => /reach/.test(f.text)));
   host.endGame();
+  autoReady = true;
 }
 
 // ---------- BINGO ----------
@@ -358,6 +395,9 @@ const racePeak = bus.perSecond.slice(raceFrom + 1, raceTo).reduce((m, s) => Math
 check("finger race (80 runners) stays under Ably free 500 msgs/s", racePeak < 500, `(peak ${racePeak})`);
 console.log("note: short spikes above 500/s come from this test making all bots guess/claim in the same millisecond.");
 
+clearInterval(readyTimer);
+pad.close();
+stage.close();
 bots.forEach((b) => b.close());
 host.close();
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");

@@ -1,4 +1,4 @@
-import type { GameId, PrivMsg } from "../lib/protocol";
+import type { GameId, PadSecret, PrivMsg } from "../lib/protocol";
 
 export interface Player {
   id: string;
@@ -18,6 +18,10 @@ export interface GameCtx {
   touch(urgent?: boolean): void;
   /** push personal score + rank to all phones */
   syncScores(): void;
+  /** secret word + picture, readable only by the drawing pad */
+  sendPad(msg: PadSecret): void;
+  /** is the drawing pad connected right now */
+  padOnline(): boolean;
   /** connected = heard from within the last 45 s */
   online(p: Player): boolean;
 }
@@ -28,6 +32,10 @@ export interface Game {
   /** minimum ms between public state snapshots while this game runs (keeps fan-out low) */
   minPubMs?: number;
   onMsg(p: Player, m: any): void;
+  /** messages from the drawing pad (ready / re-roll) */
+  onPad?(m: any): void;
+  /** current secret for the pad, re-sent as a heartbeat so a refreshed pad recovers */
+  padMsg?(): PadSecret | undefined;
   onJoin?(p: Player): void;
   tick(now: number): void;
   stop(): void;

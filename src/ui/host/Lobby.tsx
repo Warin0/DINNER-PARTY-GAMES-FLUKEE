@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { HostEngine } from "../../engine/host";
 import { ENABLED_GAMES } from "../../config";
 import { fileToPicture } from "../../lib/image";
-import { normalizeGuess, parseCustomWords } from "../../lib/words";
+import { normalizeGuess, parseCustomWords, type WordSet } from "../../lib/words";
 import { Scoreboard } from "./Scoreboard";
 
 interface WordCard {
@@ -31,11 +31,15 @@ function loadCards(): WordCard[] {
 
 export function Lobby({ engine, qr, joinUrl }: { engine: HostEngine; qr: string; joinUrl: string }) {
   const players = [...engine.players.values()];
+  const local = engine.tr.mode === "local" ? "&local=1" : "";
   const ready = players.filter((p) => p.ready).length;
 
   const [rounds, setRounds] = useState(8);
   const [seconds, setSeconds] = useState(60);
   const [study, setStudy] = useState(20);
+  const [walk, setWalk] = useState(60);
+  const [wordSet, setWordSet] = useState<WordSet>(() => (localStorage.getItem("opl-wordset") as WordSet) || "easy");
+  const [reveal, setReveal] = useState(false); // custom words stay blurred so the audience can't read them off this screen
   const [cards, setCards] = useState<WordCard[]>(loadCards);
   const [customOnly, setCustomOnly] = useState(() => localStorage.getItem("opl-custom-only") === "1");
   const [draft, setDraft] = useState("");
@@ -55,6 +59,7 @@ export function Lobby({ engine, qr, joinUrl }: { engine: HostEngine; qr: string;
       setStoreFull(true);
     }
   }, [cards]);
+  useEffect(() => localStorage.setItem("opl-wordset", wordSet), [wordSet]);
   useEffect(() => localStorage.setItem("opl-custom-only", customOnly ? "1" : "0"), [customOnly]);
 
   /** engine inputs: de-duplicated word entries plus the pictures keyed by their display word */
@@ -101,6 +106,20 @@ export function Lobby({ engine, qr, joinUrl }: { engine: HostEngine; qr: string;
           <div className="muted small">{joinUrl.replace(/^https?:\/\//, "")}</div>
         </section>
 
+        <section className="card screens">
+          <h2>Screens</h2>
+          <p className="muted small">Open these on the other devices (same room code).</p>
+          <div className="screenrow">
+            <span>📺 <b>Stage</b> <span className="muted small">big screen, no password</span></span>
+            <a className="btn small" href={`/stage?room=${engine.room}${local}`} target="_blank" rel="noreferrer">Open ↗</a>
+          </div>
+          <div className="screenrow">
+            <span>🖊️ <b>Drawing pad</b> <span className="muted small">iPad, own password</span></span>
+            <a className="btn small" href={`/draw?room=${engine.room}${local}`} target="_blank" rel="noreferrer">Open ↗</a>
+          </div>
+          <div className={"pill status " + (engine.padOnline() ? "good" : "bad")}><i /> Pad {engine.padOnline() ? "connected" : "not connected yet"}</div>
+        </section>
+
         <section className="card roster">
           <h2>
             Players <span className="pill">{players.length}</span> <span className="pill ok">✋ {ready} ready</span>
@@ -129,8 +148,8 @@ export function Lobby({ engine, qr, joinUrl }: { engine: HostEngine; qr: string;
           <div className="card game setup">
             <h2>🎨 Draw &amp; Guess</h2>
             <p className="muted small">
-              A random <b>ready</b> player gets a secret word and picture on their phone, studies it, then taps <b>“I’m ready to draw”</b> — the picture hides and the clock starts.
-              Everyone else types guesses. <b>Faster guess = more points</b>; the drawer earns 50 per correct guesser.
+              A random <b>ready</b> player is called up, walks to the <b>drawing pad</b> and taps ready. The word and picture appear <b>only on the iPad</b> (never on this screen),
+              and the drawing shows on the <b>stage</b>. Everyone else types guesses on their phone. <b>Faster guess = more points</b>; the drawer earns 50 per correct guesser.
             </p>
 
             <div className="fields">
@@ -143,8 +162,20 @@ export function Lobby({ engine, qr, joinUrl }: { engine: HostEngine; qr: string;
                 <input type="number" min={20} max={180} value={seconds} onChange={(e) => setSeconds(+e.target.value)} />
               </label>
               <label>
-                Study time (s)
-                <input type="number" min={5} max={60} value={study} onChange={(e) => setStudy(+e.target.value)} />
+                Get-ready countdown (s)
+                <input type="number" min={0} max={60} value={study} onChange={(e) => setStudy(+e.target.value)} />
+              </label>
+              <label>
+                Walk-to-panel limit (s)
+                <input type="number" min={10} max={180} value={walk} onChange={(e) => setWalk(+e.target.value)} />
+              </label>
+              <label>
+                Word set
+                <select value={wordSet} onChange={(e) => setWordSet(e.target.value as WordSet)}>
+                  <option value="easy">Easy — everyday things</option>
+                  <option value="hard">Complicated — DEMO scenes</option>
+                  <option value="both">Both mixed</option>
+                </select>
               </label>
             </div>
             {rounds > ready && ready > 0 && <div className="note">Rounds are capped at the number of ready players ({ready}).</div>}
@@ -152,9 +183,10 @@ export function Lobby({ engine, qr, joinUrl }: { engine: HostEngine; qr: string;
             <div className="wordshead">
               <h3>Your words &amp; pictures</h3>
               <span className="muted small">{words.length} words · {withPics} with a picture</span>
+              <button className="btn small" type="button" onClick={() => setReveal((r) => !r)}>{reveal ? "🙈 Hide" : "👁 Show"} words</button>
             </div>
             <p className="muted small">
-              Add your own words and attach a photo to any of them — only the drawer sees it, before they start. Add other accepted answers with <code>|</code>, e.g. <code>fried chicken|chicken</code>. Words without a photo use the built-in emoji picture when there is one.
+              Add your own words and attach a photo to any of them — only the drawing pad shows it. The list stays blurred here until you tap “Show words”. Add other accepted answers with <code>|</code>, e.g. <code>fried chicken|chicken</code>. Words without a photo use the built-in emoji picture when there is one.
             </p>
 
             <form
@@ -182,7 +214,7 @@ export function Lobby({ engine, qr, joinUrl }: { engine: HostEngine; qr: string;
             </form>
 
             {cards.length > 0 && (
-              <div className="wcards">
+              <div className={"wcards" + (reveal ? "" : " masked")}>
                 {cards.map((c) => (
                   <div className="wcard" key={c.id}>
                     <label className={"thumb" + (c.img ? " has" : "")} title={c.img ? "Change picture" : "Add a picture"}>
@@ -234,11 +266,11 @@ export function Lobby({ engine, qr, joinUrl }: { engine: HostEngine; qr: string;
               onClick={() =>
                 engine.startGame({
                   game: "draw",
-                  opts: { rounds, seconds, prepMs: study * 1000, customWords: words, customOnly, images }
+                  opts: { rounds, seconds, prepMs: study * 1000, callMs: walk * 1000, wordSet, customWords: words, customOnly, images }
                 })
               }
             >
-              {ready < 1 ? "Waiting for a ready player…" : `Start drawing · ${ready} ready`}
+              {ready < 1 ? "Waiting for a ready player…" : `${engine.padOnline() ? "Start drawing" : "Start anyway (pad offline)"} · ${ready} ready`}
             </button>
           </div>
         )}

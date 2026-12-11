@@ -98,6 +98,8 @@ function HostScreen({ engine, mode }: { engine: HostEngine; mode: string }) {
         <div className={"pill status" + (/^connected/i.test(engine.tr.statusText ?? "connected") ? " good" : " bad")} title="realtime connection">
           <i /> {engine.tr.statusText ?? engine.tr.mode}
         </div>
+        <div className={"pill status" + (engine.padOnline() ? " good" : " bad")} title="drawing pad (iPad) connection"><i /> 🖊️ Pad {engine.padOnline() ? "online" : "offline"}</div>
+        <a className="btn ghost" href={`/stage?room=${engine.room}${mode === "local" ? "&local=1" : ""}`} target="_blank" rel="noreferrer">📺 Stage ↗</a>
         <div className="pill">👥 {online}/{all.length} online</div>
         <button className="btn ghost" onClick={() => setShowScores((s) => !s)}>🏆 Scores</button>
         {engine.phase === "game" && (
@@ -107,7 +109,7 @@ function HostScreen({ engine, mode }: { engine: HostEngine; mode: string }) {
 
       {mode === "local" && (
         <div className="warn">
-          Demo mode: realtime service not configured, so only tabs in this same browser can join. Set <code>ABLY_API_KEY</code> on Vercel for real phones.
+          Demo mode: realtime service not configured, so only tabs in this same browser can join (host, stage, drawing pad and phones). Set <code>ABLY_API_KEY</code> on Vercel for real devices.
         </div>
       )}
 

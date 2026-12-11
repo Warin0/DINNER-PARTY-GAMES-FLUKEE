@@ -1,4 +1,4 @@
-import { COLORS, SHARDS, channels, type GameId, type InMsg, type PrivMsg, type PubState } from "../lib/protocol";
+import { COLORS, SHARDS, channels, type GameId, type InMsg, type PadIn, type PadSecret, type PrivMsg, type PubState } from "../lib/protocol";
 import type { Transport } from "../lib/transport";
 import { BingoGame, type BingoOptions } from "./bingo";
 import { DrawGame, type DrawOptions } from "./draw";
@@ -11,6 +11,7 @@ export type StartOptions =
   | { game: "race"; opts: RaceOptions };
 
 const ONLINE_MS = 45_000;
+const PAD_ONLINE_MS = 14_000;
 
 /** The host screen is the referee: it owns all game state and publishes small public snapshots. */
 export class HostEngine {
@@ -26,11 +27,14 @@ export class HostEngine {
   private unsubs: (() => void)[] = [];
   private timer: ReturnType<typeof setInterval>;
   private colorIdx = 0;
+  private padSeenAt = 0;
+  private lastPad = 0;
 
   constructor(public tr: Transport, public room: string, private clock: () => number = Date.now) {
     for (let i = 0; i < SHARDS; i++) {
       this.unsubs.push(tr.subscribe(channels.inbox(room, i), (m) => this.onMessage(m as InMsg)));
     }
+    this.unsubs.push(tr.subscribe(channels.padin(room), (m) => this.onPadMessage(m as PadIn)));
     this.timer = setInterval(() => this.tick(), 200);
     this.publishState();
   }
@@ -43,6 +47,8 @@ export class HostEngine {
       const p = this.players.get(id);
       if (p) p.score += pts;
     },
+    sendPad: (msg) => this.sendPad(msg),
+    padOnline: () => this.padOnline(),
     touch: (urgent) => this.touch(urgent),
     syncScores: () => this.sendMeToAll(),
     online: (p) => this.clock() - p.lastSeen < ONLINE_MS
@@ -51,6 +57,28 @@ export class HostEngine {
   // ---------- messaging ----------
   private send(id: string, msg: PrivMsg) {
     this.tr.publish(channels.priv(this.room, id), msg);
+  }
+
+  private sendPad(msg: PadSecret) {
+    this.lastPad = this.clock();
+    this.tr.publish(channels.pad(this.room), msg);
+  }
+
+  padOnline() {
+    return this.clock() - this.padSeenAt < PAD_ONLINE_MS;
+  }
+
+  private onPadMessage(m: PadIn) {
+    if (!m || typeof m !== "object") return;
+    const wasOnline = this.padOnline();
+    this.padSeenAt = this.clock();
+    if (m.t === "padHello") {
+      // a (re)connecting pad gets the current secret + state straight away
+      const s = this.game?.padMsg?.();
+      if (s) this.sendPad(s);
+      this.touch(true);
+    } else this.game?.onPad?.(m);
+    if (!wasOnline) this.touch(true);
   }
 
   private onMessage(m: InMsg) {
@@ -153,7 +181,11 @@ export class HostEngine {
     const now = this.clock();
     this.game?.tick(now);
     if (this.dirty && (this.urgent ? now - this.lastPub >= 150 : now - this.lastPub >= (this.game?.minPubMs ?? 400))) this.publishState();
-    else if (now - this.lastPub >= 10_000) this.publishState();
+    else if (now - this.lastPub >= 5_000) this.publishState();
+    if (this.game && now - this.lastPad >= 5_000) {
+      const s = this.game.padMsg?.();
+      if (s) this.sendPad(s);
+    }
     this.listeners.forEach((l) => l());
   }
 

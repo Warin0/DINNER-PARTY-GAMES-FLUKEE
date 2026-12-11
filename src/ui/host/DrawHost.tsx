@@ -1,101 +1,78 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { HostEngine } from "../../engine/host";
-import type { DrawGame, Stroke } from "../../engine/draw";
+import type { DrawGame } from "../../engine/draw";
+import { avatarOf } from "../../lib/avatar";
 import { fmtSecs } from "../hooks";
 import { HintTiles } from "../HintTiles";
 import { BASE_POINTS, SPEED_MAX } from "../../engine/draw";
 
-const W = 960;
-const H = 720;
-
-function paint(ctx: CanvasRenderingContext2D, s: Stroke, from = 0) {
-  ctx.strokeStyle = s.c;
-  ctx.fillStyle = s.c;
-  ctx.lineWidth = s.w * 2.4;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  const pts = s.pts;
-  if (pts.length === 1 && from === 0) {
-    ctx.beginPath();
-    ctx.arc(pts[0][0] * W, pts[0][1] * H, ctx.lineWidth / 2, 0, Math.PI * 2);
-    ctx.fill();
-    return;
-  }
-  ctx.beginPath();
-  const start = Math.max(0, from);
-  ctx.moveTo(pts[start][0] * W, pts[start][1] * H);
-  for (let i = start + 1; i < pts.length; i++) ctx.lineTo(pts[i][0] * W, pts[i][1] * H);
-  ctx.stroke();
-}
-
-function Canvas({ game }: { game: DrawGame }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const c = ref.current!;
-    const ctx = c.getContext("2d")!;
-    const redraw = () => {
-      ctx.fillStyle = "#fff";
-      ctx.fillRect(0, 0, W, H);
-      game.strokes.forEach((s) => paint(ctx, s));
-    };
-    redraw();
-    const l = (ev: string, s?: Stroke, pts?: [number, number][]) => {
-      if (ev === "redraw") return redraw();
-      if (ev === "stroke" && s && pts) paint(ctx, s, Math.max(0, s.pts.length - pts.length - 1));
-    };
-    game.listeners.add(l);
-    return () => void game.listeners.delete(l);
-  }, [game]);
-  return <canvas ref={ref} width={W} height={H} className="hostcanvas" />;
-}
-
+/**
+ * Host control panel. It deliberately never shows the secret word or the drawing:
+ * the word lives only on the drawing pad, the drawing on the stage screen.
+ */
 export function DrawHost({ engine, game }: { engine: HostEngine; game: DrawGame }) {
   const pub = game.pub();
   const now = Date.now();
   const total = Math.max(1, pub.endsAt - pub.startedAt);
   const left = pub.endsAt - now;
   const prepLeft = (pub.prepEndsAt ?? 0) - now;
+  const callLeft = (pub.callEndsAt ?? 0) - now;
 
   if (pub.stage === "over") return <DrawSummary engine={engine} game={game} />;
+
+  const status =
+    pub.stage === "call" ? "has been picked — walking to the drawing pad"
+    : pub.stage === "prep" ? "pressed ready — getting set up"
+    : pub.stage === "draw" ? "is drawing"
+    : "drew this";
 
   return (
     <div className="drawhost">
       <div className="drawmain">
         <div className="drawtop">
           <span className="pill">Round {pub.round}/{pub.rounds}</span>
-          <span className="drawer">
-            {pub.stage === "prep" ? "🤔" : pub.stage === "draw" ? "✏️" : "🎨"} <b>{pub.drawerName}</b>{" "}
-            {pub.stage === "prep" ? "is getting ready" : pub.stage === "draw" ? "is drawing" : "drew this"}
-          </span>
+          <span className="drawer"><span className="avatar sm">{avatarOf(pub.drawerId)}</span> <b>{pub.drawerName}</b> {status}</span>
           <span className="spacer" />
-          {(pub.stage === "draw" || pub.stage === "prep") && <SkipButton game={game} />}
+          {(pub.stage === "draw" || pub.stage === "prep" || pub.stage === "call") && <SkipButton game={game} />}
           {pub.stage === "draw" && <span className={"timer" + (left <= 10000 ? " urgent" : "")}>{fmtSecs(left)}s</span>}
         </div>
-        {pub.stage === "draw" && (
-          <div className="bar"><i style={{ width: `${Math.max(0, Math.min(100, (left / total) * 100))}%` }} /></div>
-        )}
-        {pub.stage === "prep" && (
-          <div className="bar prepbar"><i style={{ width: `${Math.max(0, Math.min(100, (prepLeft / Math.max(1, game.prepMs)) * 100))}%` }} /></div>
+        {pub.stage === "draw" && <div className="bar"><i style={{ width: `${Math.max(0, Math.min(100, (left / total) * 100))}%` }} /></div>}
+        {pub.stage === "prep" && <div className="bar prepbar"><i style={{ width: `${Math.max(0, Math.min(100, (prepLeft / Math.max(1, game.prepMs)) * 100))}%` }} /></div>}
+        {pub.stage === "call" && <div className="bar"><i style={{ width: `${Math.max(0, Math.min(100, (callLeft / Math.max(1, game.callMs)) * 100))}%` }} /></div>}
+
+        {!pub.padOnline && (
+          <div className="note big">⚠ The drawing pad is not connected. Open <b>/draw?room={engine.room}</b> on the iPad{pub.stage === "call" ? " — the walk-up timer is paused until it connects." : "."}</div>
         )}
 
-        {pub.stage === "draw" && <HintTiles hint={pub.hint} className="t-host" />}
-        {pub.stage === "reveal" && (
-          <div className="revealbanner">
-            {pub.emoji && <span className="remoji">{pub.emoji}</span>}
-            <span>The word was <b>{pub.word}</b></span>
-          </div>
-        )}
-
-        {pub.stage === "prep" ? (
-          <div className="prepstage">
-            <div className="thinker">🤔</div>
-            <h2>{pub.drawerName} is looking at their secret word…</h2>
-            <p className="muted">The clock starts when they tap <b>“I’m ready to draw”</b> on their phone{pub.prepEndsAt ? ` — or in ${fmtSecs(prepLeft)}s` : ""}.</p>
-            <p className="muted small">Not here? Use <b>Skip drawer</b> to pick someone else.</p>
-          </div>
-        ) : (
-          <Canvas game={game} />
-        )}
+        <div className="controlcard">
+          {pub.stage === "call" && (
+            <>
+              <div className="bounce bigavatar">{avatarOf(pub.drawerId)}</div>
+              <h2>{pub.drawerName} is walking to the panel</h2>
+              <p className="muted">They tap <b>READY</b> on the iPad, then get {Math.round(game.prepMs / 1000)}s to settle in. If they don’t show up in {fmtSecs(callLeft)}s someone else is picked — or press <b>Skip drawer</b>.</p>
+            </>
+          )}
+          {pub.stage === "prep" && (
+            <>
+              <div className="thinker bigavatar">🤔</div>
+              <h2>Countdown: {fmtSecs(prepLeft)}s</h2>
+              <p className="muted">Drawing starts by itself. The word is only on the iPad.</p>
+            </>
+          )}
+          {pub.stage === "draw" && (
+            <>
+              <HintTiles hint={pub.hint} className="t-host" />
+              <p className="muted">You can’t see the word here, on purpose — it’s only on the iPad. Watch the stage screen for the drawing.</p>
+            </>
+          )}
+          {pub.stage === "reveal" && (
+            <div className="revealbanner">
+              {pub.emoji && <span className="remoji">{pub.emoji}</span>}
+              <span>The word was <b>{pub.word}</b></span>
+            </div>
+          )}
+        </div>
+        <div className="muted small">🔒 Word hidden · 📺 <b>/stage?room={engine.room}</b> shows the drawing · 🖊️ <b>/draw?room={engine.room}</b> is the iPad</div>
       </div>
       <aside className="drawside">
         {pub.stage === "reveal" && <RoundRecap game={game} />}
@@ -104,7 +81,7 @@ export function DrawHost({ engine, game }: { engine: HostEngine; game: DrawGame 
           <h3>✅ Guessed it <span className="pill">{pub.solvedCount}/{pub.guessers}</span></h3>
           <div className="chips">
             {pub.solvers.map((n, i) => <span key={i} className="chip ready">{n}</span>)}
-            {pub.solvers.length === 0 && <span className="muted small">{pub.stage === "prep" ? "Waiting for the drawer…" : "Nobody yet…"}</span>}
+            {pub.solvers.length === 0 && <span className="muted small">{pub.stage === "draw" ? "Nobody yet…" : "Waiting for the drawer…"}</span>}
           </div>
         </div>
         <div className="card feed">
