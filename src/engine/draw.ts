@@ -1,4 +1,4 @@
-import type { DrawPub, PadSecret } from "../lib/protocol";
+import type { DrawPub, FeedMsg, PadSecret } from "../lib/protocol";
 import { builtinWords, emojiFor, normalizeGuess, parseEntry, shuffle, type WordSet } from "../lib/words";
 import type { Game, GameCtx, Player } from "./types";
 
@@ -160,6 +160,7 @@ export class DrawGame implements Game {
     this.solveOrder = [];
     this.solveMs.clear();
     this.feed = [];
+    this.ctx.touchFeed();
     this.nextWord();
     this.startedAt = 0;
     this.endsAt = 0;
@@ -290,6 +291,17 @@ export class DrawGame implements Game {
     };
   }
 
+  feedMsg(): FeedMsg {
+    return {
+      t: "feed",
+      rk: this.rk,
+      feed: this.feed.slice(-8).map(({ name, text, ok }) => ({ name, text, ok })),
+      solvers: this.solveOrder.map((id) => this.ctx.players.get(id)?.name ?? "?"),
+      solvedCount: this.solved.size,
+      guessers: this.guessers
+    };
+  }
+
   private pushPad() {
     this.ctx.sendPad(this.padMsg());
   }
@@ -368,6 +380,7 @@ export class DrawGame implements Game {
       this.feed.push({ name: p.name, text, ok: false, at: this.ctx.now() });
     }
     if (this.feed.length > 40) this.feed.splice(0, this.feed.length - 40);
+    this.ctx.touchFeed();
     this.ctx.touch();
   }
 

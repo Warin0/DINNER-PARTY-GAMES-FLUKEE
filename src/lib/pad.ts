@@ -1,4 +1,4 @@
-import { channels, type DrawMsg, type PadIn, type PadSecret, type PubState } from "./protocol";
+import { channels, type DrawMsg, type FeedMsg, type PadIn, type PadSecret, type PubState } from "./protocol";
 import { StrokeStore } from "./strokes";
 import type { Transport } from "./transport";
 
@@ -86,6 +86,8 @@ export class StageClient {
   state: PubState | null = null;
   offset = 0;
   store = new StrokeStore();
+  /** fast-lane guesses; overrides the (slower) copy inside the state while it is for the same round */
+  live: FeedMsg | null = null;
   listeners = new Set<() => void>();
   private unsubs: (() => void)[] = [];
 
@@ -97,7 +99,12 @@ export class StageClient {
         this.state = s;
         this.listeners.forEach((l) => l());
       }),
-      tr.subscribe(channels.draw(room), (m) => this.store.apply(m))
+      tr.subscribe(channels.draw(room), (m) => this.store.apply(m)),
+      tr.subscribe(channels.feed(room), (m) => {
+        if (!m || m.t !== "feed") return;
+        this.live = m;
+        this.listeners.forEach((l) => l());
+      })
     );
   }
   now() {

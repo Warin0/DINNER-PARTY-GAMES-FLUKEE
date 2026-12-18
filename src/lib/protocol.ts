@@ -23,8 +23,19 @@ export const channels = {
   priv: (room: string, id: string) => `opl:${room}:p:${id}`,
   pad: (room: string) => `opl:${room}:pad`,
   padin: (room: string) => `opl:${room}:padin`,
-  draw: (room: string) => `opl:${room}:draw`
+  draw: (room: string) => `opl:${room}:draw`,
+  feed: (room: string) => `opl:${room}:feed`
 };
+
+/** live guess feed + who has solved it, for the stage only (fast lane: sent within ~0.2 s of a guess) */
+export interface FeedMsg {
+  t: "feed";
+  rk: string;
+  feed: { name: string; text: string; ok: boolean }[];
+  solvers: string[];
+  solvedCount: number;
+  guessers: number;
+}
 
 // ---------- drawing pad (iPad) <-> host ----------
 /** what only the drawing pad may know about the current round */

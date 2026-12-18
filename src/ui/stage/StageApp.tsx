@@ -3,7 +3,7 @@ import QRCode from "qrcode";
 import { StageClient } from "../../lib/pad";
 import { createTransport } from "../../lib/transport";
 import { avatarOf } from "../../lib/avatar";
-import type { DrawPub } from "../../lib/protocol";
+import type { DrawPub, FeedMsg } from "../../lib/protocol";
 import { fmtSecs, useSubscribe, useTicker } from "../hooks";
 import { DrawCanvas } from "../DrawCanvas";
 import { HintTiles, Ring } from "../HintTiles";
@@ -130,7 +130,7 @@ function DrawStage({ client, g }: { client: StageClient; g: DrawPub }) {
             <DrawCanvas store={client.store} rk={g.rk} className="stagecanvas" />
           </div>
           <aside className="stageside">
-            {g.stage === "draw" ? <LiveSide g={g} /> : <RevealSide g={g} />}
+            {g.stage === "draw" ? <LiveSide g={g} live={client.live && client.live.rk === g.rk ? client.live : null} /> : <RevealSide g={g} />}
           </aside>
           {g.stage === "reveal" && g.solvedCount > 0 && <Confetti />}
         </div>
@@ -166,22 +166,26 @@ function PrepStage({ g, now }: { g: DrawPub; now: number }) {
   );
 }
 
-function LiveSide({ g }: { g: DrawPub }) {
+function LiveSide({ g, live }: { g: DrawPub; live: FeedMsg | null }) {
+  const feed = live?.feed ?? g.feed ?? [];
+  const solvers = live?.solvers ?? g.solvers ?? [];
+  const solvedCount = live?.solvedCount ?? g.solvedCount;
+  const guessers = live?.guessers ?? g.guessers;
   return (
     <>
       <div className="card">
-        <h3>✅ Guessed it <span className="pill">{g.solvedCount}/{g.guessers}</span></h3>
+        <h3>✅ Guessed it <span className="pill">{solvedCount}/{guessers}</span></h3>
         <div className="chips">
-          {g.solvers.map((n, i) => <span key={i} className="chip ready">{n}</span>)}
-          {g.solvers.length === 0 && <span className="muted small">Nobody yet…</span>}
+          {solvers.map((n, i) => <span key={i} className="chip ready">{n}</span>)}
+          {solvers.length === 0 && <span className="muted small">Nobody yet…</span>}
         </div>
       </div>
       <div className="card feed">
         <h3>💬 Guesses</h3>
-        {[...g.feed].reverse().map((f, i) => (
+        {[...feed].reverse().map((f, i) => (
           <div key={i} className={"fitem" + (f.ok ? " ok" : "")}><b>{f.name}</b> {f.ok ? "got it! 🎉" : f.text}</div>
         ))}
-        {g.feed.length === 0 && <span className="muted small">Guesses will pop up here.</span>}
+        {feed.length === 0 && <span className="muted small">Guesses will pop up here.</span>}
       </div>
     </>
   );

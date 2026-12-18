@@ -1,4 +1,4 @@
-import type { GameId, PadSecret, PrivMsg } from "../lib/protocol";
+import type { FeedMsg, GameId, PadSecret, PrivMsg } from "../lib/protocol";
 
 export interface Player {
   id: string;
@@ -20,6 +20,8 @@ export interface GameCtx {
   syncScores(): void;
   /** secret word + picture, readable only by the drawing pad */
   sendPad(msg: PadSecret): void;
+  /** the live guess feed changed: push it to the stage right away */
+  touchFeed(): void;
   /** is the drawing pad connected right now */
   padOnline(): boolean;
   /** connected = heard from within the last 45 s */
@@ -36,6 +38,8 @@ export interface Game {
   onPad?(m: any): void;
   /** current secret for the pad, re-sent as a heartbeat so a refreshed pad recovers */
   padMsg?(): PadSecret | undefined;
+  /** live guesses for the stage */
+  feedMsg?(): FeedMsg | undefined;
   onJoin?(p: Player): void;
   tick(now: number): void;
   stop(): void;

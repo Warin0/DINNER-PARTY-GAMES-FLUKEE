@@ -49,7 +49,8 @@ export default async function handler(req: any, res: any) {
     clientId = `stage-${room}`;
     capability = {
       [`opl:${room}:state`]: ["subscribe", "history"],
-      [`opl:${room}:draw`]: ["subscribe", "history"]
+      [`opl:${room}:draw`]: ["subscribe", "history"],
+      [`opl:${room}:feed`]: ["subscribe"]
     };
   } else {
     const pid = String(p.pid || "");

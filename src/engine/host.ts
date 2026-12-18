@@ -29,6 +29,8 @@ export class HostEngine {
   private colorIdx = 0;
   private padSeenAt = 0;
   private lastPad = 0;
+  private feedDirty = false;
+  private lastFeed = 0;
 
   constructor(public tr: Transport, public room: string, private clock: () => number = Date.now) {
     for (let i = 0; i < SHARDS; i++) {
@@ -48,6 +50,9 @@ export class HostEngine {
       if (p) p.score += pts;
     },
     sendPad: (msg) => this.sendPad(msg),
+    touchFeed: () => {
+      this.feedDirty = true;
+    },
     padOnline: () => this.padOnline(),
     touch: (urgent) => this.touch(urgent),
     syncScores: () => this.sendMeToAll(),
@@ -192,6 +197,12 @@ export class HostEngine {
     this.game?.tick(now);
     if (this.dirty && (this.urgent ? now - this.lastPub >= 150 : now - this.lastPub >= (this.game?.minPubMs ?? 400))) this.publishState();
     else if (now - this.lastPub >= 5_000) this.publishState();
+    if (this.game && this.feedDirty && now - this.lastFeed >= 200) {
+      this.feedDirty = false;
+      this.lastFeed = now;
+      const f = this.game.feedMsg?.();
+      if (f) this.tr.publish(channels.feed(this.room), f);
+    }
     if (this.game && now - this.lastPad >= 5_000) {
       const s = this.game.padMsg?.();
       if (s) this.sendPad(s);
