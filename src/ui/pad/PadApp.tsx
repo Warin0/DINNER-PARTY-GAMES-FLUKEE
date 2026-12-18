@@ -6,7 +6,7 @@ import type { DrawPub } from "../../lib/protocol";
 import { fmtSecs, useSubscribe, useTicker } from "../hooks";
 import { Ring } from "../HintTiles";
 import { RoomGate } from "../stage/StageApp";
-import { CANVAS_H, CANVAS_W, paintStroke, type Stroke } from "../../lib/strokes";
+import { CANVAS_H, CANVAS_SCALE, CANVAS_W, paintStroke, prepCanvas, type Stroke } from "../../lib/strokes";
 
 const PALETTE = ["#111111", "#e74c3c", "#ff9f43", "#f1c40f", "#2ecc71", "#3498db", "#8e44ad", "#8d5524", "#ffffff"];
 
@@ -160,7 +160,8 @@ function PrepView({ client, g, sec, now }: { client: PadClient; g: DrawPub; sec:
         <div className="stage-sub">Study it! Drawing starts in</div>
         <div className="countbig">{fmtSecs(left)}</div>
         <div className="bar prepbar"><i style={{ width: `${Math.max(0, Math.min(100, (left / Math.max(1, g.prepMs)) * 100))}%` }} /></div>
-        <p className="muted">The picture will stay visible while you draw. 🎨</p>
+        <button className="btn big go" onClick={() => client.go(g.rk)}>✅ I’m ready to draw — start now!</button>
+        <p className="muted">Or wait for the timer. The picture stays visible while you draw. 🎨</p>
         {(sec?.rerolls ?? 0) > 0 && <button className="btn ghost" onClick={() => client.reroll(g.rk)}>🎲 Give me a different word</button>}
         <p className="muted small">Tip: tilt the iPad slightly away from the audience.</p>
       </div>
@@ -170,30 +171,52 @@ function PrepView({ client, g, sec, now }: { client: PadClient; g: DrawPub; sec:
 
 function DrawView({ client, g, sec, now }: { client: PadClient; g: DrawPub; sec: { word?: string; emoji?: string; img?: string; rerolls: number } | null; now: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
   const strokes = useRef<Stroke[]>([]);
-  const cur = useRef<{ s: Stroke; sid: number; sent: number } | null>(null);
+  const cur = useRef<{ s: Stroke; sid: number; sent: number; pid: number } | null>(null);
   const [color, setColor] = useState(PALETTE[0]);
   const [size, setSize] = useState(5);
   const [hide, setHide] = useState(false);
+  // palm rejection: once an Apple Pencil touches the screen, fingers are ignored (can be switched back on)
+  const [fingers, setFingers] = useState(true);
+  const fingersRef = useRef(true);
+  fingersRef.current = fingers;
   const colorRef = useRef(color); colorRef.current = color;
   const sizeRef = useRef(size); sizeRef.current = size;
   const rkRef = useRef(g.rk); rkRef.current = g.rk;
   const left = g.endsAt - now;
 
   const redraw = () => {
-    const ctx = ref.current!.getContext("2d")!;
+    const ctx = ctxRef.current;
+    if (!ctx) return;
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
     for (const s of strokes.current) paintStroke(ctx, s);
   };
+  useEffect(() => {
+    const c = ref.current!;
+    ctxRef.current = prepCanvas(c);
+    redraw();
+    // stop iPadOS from scrolling / zooming / selecting while drawing with a pencil or finger
+    const stop = (e: Event) => e.preventDefault();
+    c.addEventListener("touchstart", stop, { passive: false });
+    c.addEventListener("touchmove", stop, { passive: false });
+    c.addEventListener("gesturestart", stop as EventListener);
+    return () => {
+      c.removeEventListener("touchstart", stop);
+      c.removeEventListener("touchmove", stop);
+      c.removeEventListener("gesturestart", stop as EventListener);
+    };
+  }, []);
   useEffect(() => { strokes.current = []; cur.current = null; redraw(); }, [g.rk]);
 
   const flush = (final = false) => {
     const c = cur.current;
-    if (!c || c.s.pts.length <= c.sent) return;
-    const from = Math.max(0, c.sent - 1);
-    client.stroke(rkRef.current, c.s.c, c.s.w, c.s.pts.slice(from).map(([x, y]) => [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000] as [number, number]), c.sid);
-    c.sent = c.s.pts.length;
+    if (c && c.s.pts.length > c.sent) {
+      const from = Math.max(0, c.sent - 1);
+      client.stroke(rkRef.current, c.s.c, c.s.w, c.s.pts.slice(from).map(([x, y]) => [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000] as [number, number]), c.sid);
+      c.sent = c.s.pts.length;
+    }
     if (final) cur.current = null;
   };
   useEffect(() => {
@@ -201,29 +224,63 @@ function DrawView({ client, g, sec, now }: { client: PadClient; g: DrawPub; sec:
     return () => clearInterval(t);
   }, [client]);
 
-  const pos = (e: React.PointerEvent): [number, number] => {
+  const toPt = (e: { clientX: number; clientY: number }): [number, number] => {
     const r = ref.current!.getBoundingClientRect();
     return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
   };
+  const allowed = (e: React.PointerEvent) => {
+    if (e.pointerType === "pen") {
+      if (fingersRef.current && e.type === "pointerdown") setFingers(false);
+      return true;
+    }
+    if (e.pointerType === "touch") return fingersRef.current;
+    return e.buttons !== 0 || e.type === "pointerdown";
+  };
   const down = (e: React.PointerEvent) => {
-    (e.target as Element).setPointerCapture(e.pointerId);
-    const s: Stroke = { sid: 0, c: colorRef.current, w: sizeRef.current, pts: [pos(e)] };
+    if (cur.current || !allowed(e)) return;
+    e.preventDefault();
+    try {
+      (e.target as Element).setPointerCapture(e.pointerId);
+    } catch {
+      /* pointer already gone */
+    }
+    const s: Stroke = { sid: 0, c: colorRef.current, w: sizeRef.current, pts: [toPt(e)] };
     strokes.current.push(s);
-    cur.current = { s, sid: client.newStrokeId(), sent: 0 };
-    redraw();
+    cur.current = { s, sid: client.newStrokeId(), sent: 0, pid: e.pointerId };
+    paintStroke(ctxRef.current!, s);
   };
   const move = (e: React.PointerEvent) => {
     const c = cur.current;
-    if (!c) return;
-    c.s.pts.push(pos(e));
-    redraw();
+    if (!c || c.pid !== e.pointerId) return;
+    e.preventDefault();
+    // use every sample the pencil produced between frames, not just the last one
+    const native = e.nativeEvent as PointerEvent;
+    const evs = typeof native.getCoalescedEvents === "function" ? native.getCoalescedEvents() : [];
+    const list = evs.length ? evs : [native];
+    const before = c.s.pts.length;
+    for (const ev of list) c.s.pts.push(toPt(ev));
+    paintStroke(ctxRef.current!, c.s, before);
   };
-  const up = () => flush(true);
+  const up = (e: React.PointerEvent) => {
+    const c = cur.current;
+    if (!c || c.pid !== e.pointerId) return;
+    flush(true);
+  };
 
   return (
     <div className="padmain2">
       <div className="padcanvaswrap">
-        <canvas ref={ref} width={CANVAS_W} height={CANVAS_H} className="padcanvas2" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} />
+        <canvas
+          ref={ref}
+          width={CANVAS_W * CANVAS_SCALE}
+          height={CANVAS_H * CANVAS_SCALE}
+          className="padcanvas2"
+          onPointerDown={down}
+          onPointerMove={move}
+          onPointerUp={up}
+          onPointerCancel={up}
+          onContextMenu={(e) => e.preventDefault()}
+        />
       </div>
       <div className="padpanel">
         <div className="padpanel-top">
@@ -246,6 +303,9 @@ function DrawView({ client, g, sec, now }: { client: PadClient; g: DrawPub; sec:
           <button className="btn small" onClick={() => { strokes.current.pop(); redraw(); client.undo(g.rk); }}>↩ Undo</button>
           <button className="btn small" onClick={() => { strokes.current = []; redraw(); client.clear(g.rk); }}>🗑</button>
         </div>
+        <button className={"btn small" + (fingers ? " on" : "")} onClick={() => setFingers((f) => !f)} title="When off, only the Apple Pencil draws (palm rejection)">
+          {fingers ? "👆 Fingers draw: on" : "✏️ Pencil only (palm safe)"}
+        </button>
         <p className="muted small">Don’t write the word! Everyone sees your drawing on the big screen.</p>
       </div>
     </div>

@@ -40,7 +40,10 @@ export interface PadSecret {
 export type PadIn =
   | { t: "padHello" }
   | { t: "padReady"; rk: string }
-  | { t: "padReroll"; rk: string };
+  | { t: "padReroll"; rk: string }
+  /** the drawer is done studying: skip the rest of the countdown */
+  | { t: "padGo"; rk: string }
+  | { t: "padBye" };
 /** live drawing, pad -> stage */
 export type DrawMsg =
   | { t: "stroke"; rk: string; sid: number; c: string; w: number; pts: [number, number][] }
@@ -146,6 +149,7 @@ export type InMsg =
   | { t: "hello"; id: string }
   | { t: "ready"; id: string; ready: boolean }
   | { t: "guess"; id: string; text: string }
+  | { t: "bye"; id: string }
   | { t: "claim"; id: string }
   | { t: "steps"; id: string; n: number };
 

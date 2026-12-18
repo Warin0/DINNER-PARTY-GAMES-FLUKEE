@@ -257,7 +257,13 @@ mark("prep");
   pad.reroll(p1.rk);
   await sleep(150);
   check("one re-roll allowed", dg.rerolls === 0);
+  pad.go("wrong-key");
+  await sleep(200);
+  check("go with a wrong round key is ignored", dg.pub().stage === "prep");
+  const tGo = Date.now();
+  pad.go(p1.rk);
   for (let t = 0; t < 30 && dg.pub().stage === "prep"; t++) await sleep(100);
+  check("the drawer can skip the countdown with 'ready to draw'", Date.now() - tGo < 1000 && dg.pub().stage === "draw", `(${Date.now() - tGo} ms)`);
   const p2 = dg.pub();
   check("countdown ends -> clock starts", p2.stage === "draw" && p2.endsAt - p2.startedAt === 4000 && p2.prepEndsAt === undefined, JSON.stringify({ s: p2.stage }));
   check("picture stays available on the pad while drawing", secretOf()?.img === img);
@@ -395,6 +401,14 @@ const racePeak = bus.perSecond.slice(raceFrom + 1, raceTo).reduce((m, s) => Math
 check("finger race (80 runners) stays under Ably free 500 msgs/s", racePeak < 500, `(peak ${racePeak})`);
 console.log("note: short spikes above 500/s come from this test making all bots guess/claim in the same millisecond.");
 
+{
+  // goodbye message: the phone shows as offline immediately, not after a timeout
+  const b = bots[79];
+  check("phone is online before it leaves", host.ctx.online(host.players.get(b.id)!));
+  (b as any).bye();
+  await sleep(150);
+  check("a goodbye marks the phone offline at once", !host.ctx.online(host.players.get(b.id)!));
+}
 clearInterval(readyTimer);
 pad.close();
 stage.close();

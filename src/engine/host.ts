@@ -10,8 +10,8 @@ export type StartOptions =
   | { game: "bingo"; opts: BingoOptions }
   | { game: "race"; opts: RaceOptions };
 
-const ONLINE_MS = 45_000;
-const PAD_ONLINE_MS = 14_000;
+const ONLINE_MS = 14_000; // phones heartbeat every 5 s and say goodbye when the page closes
+const PAD_ONLINE_MS = 12_000;
 
 /** The host screen is the referee: it owns all game state and publishes small public snapshots. */
 export class HostEngine {
@@ -70,6 +70,11 @@ export class HostEngine {
 
   private onPadMessage(m: PadIn) {
     if (!m || typeof m !== "object") return;
+    if (m.t === "padBye") {
+      this.padSeenAt = 0;
+      this.touch(true);
+      return;
+    }
     const wasOnline = this.padOnline();
     this.padSeenAt = this.clock();
     if (m.t === "padHello") {
@@ -107,6 +112,11 @@ export class HostEngine {
     const p = this.players.get(m.id);
     if (!p) {
       this.send(m.id, { t: "unknown" });
+      return;
+    }
+    if (m.t === "bye") {
+      p.lastSeen = 0;
+      this.touch();
       return;
     }
     const wasOnline = this.ctx.online(p);

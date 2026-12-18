@@ -28,6 +28,10 @@ export class PadClient {
     );
     this.hello();
     this.hb = setInterval(() => this.hello(), 4000);
+    if (typeof window !== "undefined") {
+      window.addEventListener("pagehide", this.bye);
+      document.addEventListener("visibilitychange", this.wake);
+    }
   }
 
   now() {
@@ -38,6 +42,13 @@ export class PadClient {
   }
   private hello() {
     this.tr.publish(channels.padin(this.room), { t: "padHello" } satisfies PadIn);
+  }
+  private bye = () => this.tr.publish(channels.padin(this.room), { t: "padBye" } satisfies PadIn);
+  private wake = () => {
+    if (document.visibilityState === "visible") this.hello();
+  };
+  go(rk: string) {
+    this.tr.publish(channels.padin(this.room), { t: "padGo", rk } satisfies PadIn);
   }
   ready(rk: string) {
     this.tr.publish(channels.padin(this.room), { t: "padReady", rk } satisfies PadIn);
@@ -61,6 +72,10 @@ export class PadClient {
     return ++this.sid + Math.floor(Math.random() * 1e6) * 1000;
   }
   close() {
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pagehide", this.bye);
+      document.removeEventListener("visibilitychange", this.wake);
+    }
     clearInterval(this.hb);
     this.unsubs.forEach((u) => u());
   }

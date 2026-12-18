@@ -1,12 +1,12 @@
 import { useEffect, useRef } from "react";
-import { CANVAS_H, CANVAS_W, paintStroke, type StrokeStore } from "../lib/strokes";
+import { CANVAS_H, CANVAS_SCALE, CANVAS_W, paintStroke, prepCanvas, type StrokeStore } from "../lib/strokes";
 
 /** the live drawing; shows nothing until strokes for round `rk` arrive */
 export function DrawCanvas({ store, rk, className = "hostcanvas" }: { store: StrokeStore; rk: string; className?: string }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const c = ref.current!;
-    const ctx = c.getContext("2d")!;
+    const ctx = prepCanvas(c);
     const redraw = () => {
       ctx.fillStyle = "#fff";
       ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
@@ -20,5 +20,5 @@ export function DrawCanvas({ store, rk, className = "hostcanvas" }: { store: Str
     store.listeners.add(l);
     return () => void store.listeners.delete(l);
   }, [store, rk]);
-  return <canvas ref={ref} width={CANVAS_W} height={CANVAS_H} className={className} />;
+  return <canvas ref={ref} width={CANVAS_W * CANVAS_SCALE} height={CANVAS_H * CANVAS_SCALE} className={className} />;
 }

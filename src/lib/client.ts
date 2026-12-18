@@ -35,7 +35,13 @@ export class PlayerClient {
       tr.subscribe(channels.priv(room, id), (m) => this.onPriv(m))
     );
     this.join();
-    this.hb = setInterval(() => this.send({ t: "hello", id: this.id }), 15_000);
+    this.hb = setInterval(() => this.send({ t: "hello", id: this.id }), 5_000);
+    // tell the host straight away when this phone leaves / comes back, instead of waiting for the heartbeat to time out
+    if (typeof window !== "undefined") {
+      window.addEventListener("pagehide", this.bye);
+      window.addEventListener("online", this.wake);
+      document.addEventListener("visibilitychange", this.wake);
+    }
     // replies can be lost while channels are still attaching, so keep asking until we are welcomed AND have state
     this.retry = setInterval(() => {
       if (!this.view.joined || !this.view.state) this.join();
@@ -122,7 +128,17 @@ export class PlayerClient {
     this.send({ t: "steps", id: this.id, n });
   }
 
+  private bye = () => this.send({ t: "bye", id: this.id });
+  private wake = () => {
+    if (typeof document === "undefined" || document.visibilityState === "visible") this.send({ t: "hello", id: this.id });
+  };
+
   close() {
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pagehide", this.bye);
+      window.removeEventListener("online", this.wake);
+      document.removeEventListener("visibilitychange", this.wake);
+    }
     clearInterval(this.hb);
     clearInterval(this.retry);
     this.unsubs.forEach((u) => u());

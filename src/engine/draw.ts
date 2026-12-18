@@ -298,6 +298,9 @@ export class DrawGame implements Game {
   onPad(m: any): void {
     if (!m || m.rk !== this.rk) return;
     if (m.t === "padReady") this.beginPrep();
+    else if (m.t === "padGo") {
+      if (this.stage === "prep") this.beginDrawing();
+    }
     else if (m.t === "padReroll" && (this.stage === "prep" || this.stage === "draw") && this.rerolls > 0 && this.solved.size === 0) {
       this.rerolls--;
       this.nextWord();
