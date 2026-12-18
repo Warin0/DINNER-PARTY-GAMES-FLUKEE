@@ -10,6 +10,29 @@ export type StartOptions =
   | { game: "bingo"; opts: BingoOptions }
   | { game: "race"; opts: RaceOptions };
 
+/**
+ * A steady clock for the referee. Browsers slow timers in background / hidden tabs down to once a second
+ * (and to once a minute after a few minutes), which made drawing hand-overs and guesses arrive late when the
+ * host tab was not in front. Timers inside a Web Worker are not throttled that way.
+ */
+function startTicker(fn: () => void, ms: number): () => void {
+  try {
+    if (typeof Worker !== "undefined" && typeof Blob !== "undefined" && typeof URL !== "undefined" && URL.createObjectURL) {
+      const url = URL.createObjectURL(new Blob([`setInterval(() => postMessage(0), ${ms});`], { type: "text/javascript" }));
+      const w = new Worker(url);
+      w.onmessage = fn;
+      return () => {
+        w.terminate();
+        URL.revokeObjectURL(url);
+      };
+    }
+  } catch {
+    /* fall back to a normal timer */
+  }
+  const t = setInterval(fn, ms);
+  return () => clearInterval(t);
+}
+
 const ONLINE_MS = 14_000; // phones heartbeat every 5 s and say goodbye when the page closes
 const PAD_ONLINE_MS = 12_000;
 
@@ -25,7 +48,7 @@ export class HostEngine {
   private urgent = false;
   private lastPub = 0;
   private unsubs: (() => void)[] = [];
-  private timer: ReturnType<typeof setInterval>;
+  private stopTimer: () => void;
   private colorIdx = 0;
   private padSeenAt = 0;
   private lastPad = 0;
@@ -37,7 +60,7 @@ export class HostEngine {
       this.unsubs.push(tr.subscribe(channels.inbox(room, i), (m) => this.onMessage(m as InMsg)));
     }
     this.unsubs.push(tr.subscribe(channels.padin(room), (m) => this.onPadMessage(m as PadIn)));
-    this.timer = setInterval(() => this.tick(), 200);
+    this.stopTimer = startTicker(() => this.tick(), 200);
     this.publishState();
   }
 
@@ -189,20 +212,30 @@ export class HostEngine {
   touch(urgent = false) {
     this.dirty = true;
     if (urgent) this.urgent = true;
+    // publish straight from the event that caused the change instead of waiting for the next timer tick
+    this.flush(this.clock());
     this.listeners.forEach((l) => l());
   }
 
-  private tick() {
-    const now = this.clock();
-    this.game?.tick(now);
+  private flush(now: number) {
     if (this.dirty && (this.urgent ? now - this.lastPub >= 150 : now - this.lastPub >= (this.game?.minPubMs ?? 400))) this.publishState();
-    else if (now - this.lastPub >= 5_000) this.publishState();
+    this.flushFeed(now);
+  }
+
+  private flushFeed(now: number) {
     if (this.game && this.feedDirty && now - this.lastFeed >= 200) {
       this.feedDirty = false;
       this.lastFeed = now;
       const f = this.game.feedMsg?.();
       if (f) this.tr.publish(channels.feed(this.room), f);
     }
+  }
+
+  private tick() {
+    const now = this.clock();
+    this.game?.tick(now);
+    this.flush(now);
+    if (now - this.lastPub >= 5_000) this.publishState();
     if (this.game && now - this.lastPad >= 5_000) {
       const s = this.game.padMsg?.();
       if (s) this.sendPad(s);
@@ -242,7 +275,7 @@ export class HostEngine {
   }
 
   close() {
-    clearInterval(this.timer);
+    this.stopTimer();
     this.unsubs.forEach((u) => u());
     this.game?.stop();
   }
